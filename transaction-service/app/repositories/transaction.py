@@ -1,10 +1,11 @@
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, or_
+from sqlalchemy import select, tuple_, union_all
+from sqlalchemy.orm import aliased
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from typing import Optional
 from app.models.transaction import Transaction
-from app.core.exceptions import AppException
-from app.core.pagination import paginate
+from app.core.exceptions import AppException, DuplicateTransactionException
+from app.core.pagination import paginate, read_cursor
 
 
 class TransactionRepository:
@@ -12,6 +13,7 @@ class TransactionRepository:
     
     async def create(self, db: AsyncSession, transaction: Transaction) -> Transaction:
         """Create a new transaction"""
+        idempotency_key = transaction.idempotency_key
         try:
             db.add(transaction)
             await db.commit()
@@ -19,7 +21,10 @@ class TransactionRepository:
             return transaction
         except IntegrityError as e:
             await db.rollback()
-            raise AppException(f"Transaction creation failed: duplicate or constraint violation", status_code=409)
+            # Two identical requests raced past the pre-check; the unique index let only one in.
+            if "uq_transaction_idempotency_key" in str(e.orig):
+                raise DuplicateTransactionException(idempotency_key)
+            raise AppException("Transaction creation failed: constraint violation", status_code=409)
         except SQLAlchemyError as e:
             await db.rollback()
             raise AppException(f"Database error creating transaction: {str(e)}", status_code=500)
@@ -44,10 +49,16 @@ class TransactionRepository:
     
     async def get_by_user(self, db: AsyncSession, user_id: str, limit: int, cursor: str | None):
         try:
-            stmt = select(Transaction).where(
-                or_(Transaction.sender_id == user_id, Transaction.receiver_id == user_id)
-            )
-            return await paginate(db, stmt, Transaction.timestamp, Transaction.id, limit, cursor)
+            def branch(*conditions):
+                stmt = select(Transaction).where(*conditions)
+                if cursor:
+                    stmt = stmt.where(tuple_(Transaction.timestamp, Transaction.id) < tuple_(*read_cursor(cursor)))
+                return stmt.order_by(Transaction.timestamp.desc(), Transaction.id.desc()).limit(limit + 1)
+
+            sent = branch(Transaction.sender_id == user_id)
+            received = branch(Transaction.receiver_id == user_id, Transaction.sender_id != user_id)
+            t = aliased(Transaction, union_all(sent, received).subquery())
+            return await paginate(db, select(t), t.timestamp, t.id, limit, cursor)
         except SQLAlchemyError as e:
             raise AppException(f"Database error fetching user transactions: {str(e)}", status_code=500)
     

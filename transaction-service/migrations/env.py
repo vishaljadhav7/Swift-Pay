@@ -9,6 +9,7 @@ from alembic import context
 
 from app.core.config import settings
 from app.models.transaction import Base 
+import app.models.outbox_event
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.

@@ -18,6 +18,12 @@ class Base(DeclarativeBase, MappedAsDataclass):
 class Transaction(Base):
     __tablename__ = "transaction"
     
+    __table_args__ = (
+        Index("uq_transaction_idempotency_key", "idempotency_key", unique=True),
+        Index("ix_transaction_sender_timestamp_id", "sender_id", "timestamp", "id"),
+        Index("ix_transaction_receiver_timestamp_id", "receiver_id", "timestamp", "id"),
+    )
+    
     id: Mapped[str] = mapped_column(
         String(36), 
         default=lambda: str(uuid6.uuid7()),
@@ -25,21 +31,13 @@ class Transaction(Base):
         init=False
         )
     
-    sender_id: Mapped[str] = mapped_column(
-        String(50),
-        nullable=False, 
-        index=True
-        )
-    
-    receiver_id: Mapped[str] = mapped_column(
-        String(50),
-        nullable=False, 
-        index=True
-        )
+    sender_id: Mapped[str] = mapped_column(String(50), nullable=False)
+
+    receiver_id: Mapped[str] = mapped_column(String(50), nullable=False)
     
     amount: Mapped[float] = mapped_column(nullable=False)
     
-    idempotency_key: Mapped[str] = mapped_column(nullable=False, index=True)
+    idempotency_key: Mapped[str] = mapped_column(nullable=False)
      
     timestamp: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
